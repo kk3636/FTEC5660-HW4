@@ -34,26 +34,189 @@ load_dotenv()
 # =============================================================================
 
 
-def table_to_text(table_html: str) -> str:
-    """Task 1.1: turn one HTML <table> into text that keeps every value with its row and its column.
+def table_to_text(table_html):
+    from bs4 import BeautifulSoup
 
-    Put each value on a line (at most 400 characters) together with its row label and its column
-    header, e.g. "Revenue | 2025: 2,710.4 | 2024: 2,629.1", one table row per line, keep the text of
-    every cell unchanged, and include the caption (it holds the unit) in the output. Do not call the
-    LLM here.
-    """
-    ### YOUR CODE HERE
-    return ""
+    soup = BeautifulSoup(table_html, "html.parser")
+    table = soup.find("table")
+
+    if table is None:
+        return ""
+
+    lines = []
+
+    # 1. Extract the table caption
+    caption = table.find("caption")
+    if caption:
+        lines.append(caption.get_text(" ", strip=True))
+
+    # 2. Extract table rows
+    rows = table.find_all("tr")
+
+    if not rows:
+        return "\n".join(lines)
+
+    # 3. Extract column headers
+    headers = [
+        cell.get_text(" ", strip=True)
+        for cell in rows[0].find_all(["th", "td"])
+    ]
+
+    # 4. Convert each data row into text
+    for row in rows[1:]:
+        cells = [
+            cell.get_text(" ", strip=True)
+            for cell in row.find_all(["th", "td"])
+        ]
+
+        if not cells:
+            continue
+
+        row_label = cells[0]
+        parts = []
+
+        for i in range(1, len(cells)):
+            if i < len(headers):
+                parts.append(f"{headers[i]}: {cells[i]}")
+
+        # 5. Keep each output line within 400 characters
+        line = " | ".join([row_label] + parts)
+
+        if len(line) <= 400:
+            lines.append(line)
+        else:
+            for part in parts:
+                lines.append(f"{row_label} | {part}")
+
+    return "\n".join(lines)
 
 
-def chunk_document(file_name: str, html: str) -> list[Document]:
-    """Task 1.2: split one document into chunks of at most MAX_CHUNK_CHARS characters.
+def chunk_document(file_name, html):
+    import re
+    from bs4 import BeautifulSoup
+    from langchain_core.documents import Document
 
-    Every chunk needs the metadata "source" (= file_name), "company", "fiscal_year" (an int) and
-    "doc_type" (one of DOC_TYPES). Do not call the LLM here.
-    """
-    ### YOUR CODE HERE
-    return []
+    soup = BeautifulSoup(html, "html.parser")
+
+    # 1. Remove irrelevant HTML elements
+    for tag in soup.find_all(
+        ["script", "style", "nav"]
+    ):
+        tag.decompose()
+
+    # 2. Extract company name
+    h1 = soup.find("h1")
+
+    company = (
+        h1.get_text(" ", strip=True)
+        if h1 else ""
+    )
+
+    # Remove ticker and exchange information
+    company = re.sub(
+        r"\s*\([^)]*\)\s*$", "", company
+    ).strip()
+
+    # Remove legal suffixes
+    company = re.sub(
+        r",?\s+(Inc\.?|Corp\.?|Ltd\.?|"
+        r"Limited|Corporation|PLC|LLC)\.?$",
+        "",
+        company,
+        flags=re.IGNORECASE
+    ).strip()
+
+    # 3. Identify document type and fiscal year
+    full_text = soup.get_text(" ", strip=True)
+    intro = full_text[:2000]
+
+    patterns = [
+        (
+            "annual_report",
+            r"Annual\s+Report\s+(?:FY\s*)?(\d{4})"
+        ),
+        (
+            "earnings_call",
+            r"Full\s+Year\s+(?:FY\s*)?(\d{4})"
+            r"\s+Earnings"
+        ),
+        (
+            "research_report",
+            r"FY\s*(\d{4})\s+results\s+review"
+        ),
+    ]
+
+    doc_type = "annual_report"
+    fiscal_year = None
+
+    for dtype, pattern in patterns:
+        match = re.search(
+            pattern, intro, re.IGNORECASE
+        )
+
+        if match:
+            doc_type = dtype
+            fiscal_year = int(match.group(1))
+            break
+
+    # Fallback year extraction
+    if fiscal_year is None:
+        match = re.search(
+            r"\b(?:FY\s*)?(20\d{2})\b", intro
+        )
+
+        if match:
+            fiscal_year = int(match.group(1))
+
+    # 4. Create metadata
+    metadata = {
+        "source": file_name,
+        "company": company,
+        "fiscal_year": fiscal_year,
+        "doc_type": doc_type,
+    }
+
+    # 5. Convert tables into readable text
+    for table in soup.find_all("table"):
+        converted = table_to_text(str(table))
+
+        replacement = soup.new_tag("div")
+        replacement.string = converted
+
+        table.replace_with(replacement)
+
+    # 6. Extract document text
+    text = soup.get_text(
+        separator="\n",
+        strip=True
+    )
+
+    # 7. Split text into chunks
+    from langchain_text_splitters import (
+        RecursiveCharacterTextSplitter
+    )
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1400,
+        chunk_overlap=150,
+        separators=["\n\n", "\n", " ", ""]
+    )
+
+    texts = splitter.split_text(text)
+
+    # 8. Create LangChain Documents
+    chunks = []
+
+    for chunk in texts:
+        if chunk.strip():
+            chunks.append(
+                Document(
+                    page_content=chunk,
+                    metadata=metadata.copy()
+                )
+            )
+
+    return chunks
 
 
 def parse_query(question: str) -> dict:
