@@ -229,21 +229,45 @@ def parse_query(question: str) -> dict:
 
 
 def build_index(chunks: list[Document]) -> Any:
-    """Task 2: index the chunks of the whole corpus (the output of chunk_document), once per run.
+    from rank_bm25 import BM25Okapi
 
-    Return anything retrieve() needs: a BM25 or TF-IDF index, the chunks grouped by metadata, ...
-    """
-    ### YOUR CODE HERE
-    return None
+    tokenized_corpus = [
+        chunk.page_content.lower().split()
+        for chunk in chunks
+    ]
+
+    bm25 = (
+        BM25Okapi(tokenized_corpus)
+        if tokenized_corpus else None
+    )
+
+    return {
+        "chunks": chunks,
+        "bm25": bm25,
+    }
 
 
 def retrieve(index: Any, question: str) -> list[Document]:
-    """Tasks 2 and 3: at most MAX_RETRIEVED of the chunks given to build_index, best first.
+    chunks = index["chunks"]
+    bm25 = index["bm25"]
 
-    Return [] when the corpus cannot answer the question: the generator then answers NOT_FOUND.
-    """
-    ### YOUR CODE HERE
-    return []
+    if not chunks or bm25 is None:
+        return []
+
+    query_tokens = question.lower().split()
+
+    scores = bm25.get_scores(query_tokens)
+
+    ranked_indices = sorted(
+        range(len(chunks)),
+        key=lambda i: scores[i],
+        reverse=True
+    )
+
+    return [
+        chunks[i]
+        for i in ranked_indices[:5]
+    ]
 
 
 # =============================================================================

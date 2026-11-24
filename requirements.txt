@@ -6,3 +6,4 @@ beautifulsoup4
 lxml
 rank-bm25
 python-dotenv
+rank-bm25==0.2.2
