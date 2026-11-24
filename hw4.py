@@ -385,6 +385,7 @@ def build_index(chunks: list[Document]) -> Any:
 
 
 
+
 def retrieve(index: Any, question: str) -> list[Document]:
     import re
 
@@ -436,16 +437,13 @@ def retrieve(index: Any, question: str) -> list[Document]:
         chunk_type = meta.get("doc_type")
         chunk_year = meta.get("fiscal_year")
 
-        # Company filtering
         if target_companies:
             if company not in target_companies:
                 continue
 
-        # Document type filtering
         if doc_type and chunk_type != doc_type:
             continue
 
-        # Fiscal year filtering
         if year is not None:
             if doc_type == "annual_report":
                 if chunk_year not in [year, year + 1]:
@@ -457,18 +455,71 @@ def retrieve(index: Any, question: str) -> list[Document]:
     if not candidates:
         candidates = list(range(len(chunks)))
 
-    # 6. Rank filtered chunks
+    # 6. Rank candidates
     ranked_indices = sorted(
         candidates,
         key=lambda i: scores[i],
         reverse=True
     )
 
-    # 7. Return original chunks
-    return [
-        chunks[i]
-        for i in ranked_indices[:MAX_RETRIEVED]
-    ]
+    # 7. Single-company retrieval
+    if len(target_companies) <= 1:
+        return [
+            chunks[i]
+            for i in ranked_indices[:MAX_RETRIEVED]
+        ]
+
+    # 8. Group candidates by company
+    company_groups = {}
+
+    for i in ranked_indices:
+        company = normalize_company(
+            chunks[i].metadata.get("company", "")
+        )
+
+        if company in target_companies:
+            company_groups.setdefault(
+                company, []
+            ).append(i)
+
+    # 9. Rank company groups
+    groups = sorted(
+        company_groups.values(),
+        key=lambda group: scores[group[0]],
+        reverse=True
+    )
+
+    # 10. Round-robin retrieval
+    selected = []
+    position = 0
+
+    while len(selected) < MAX_RETRIEVED:
+        added = False
+
+        for group in groups:
+            if position < len(group):
+                selected.append(group[position])
+                added = True
+
+                if len(selected) >= MAX_RETRIEVED:
+                    break
+
+        if not added:
+            break
+
+        position += 1
+
+    # 11. Fill remaining slots if necessary
+    for i in ranked_indices:
+        if len(selected) >= MAX_RETRIEVED:
+            break
+
+        if i not in selected:
+            selected.append(i)
+
+    # 12. Return original chunks
+    return [chunks[i] for i in selected]
+
 
 
 
