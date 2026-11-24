@@ -220,12 +220,116 @@ def chunk_document(file_name, html):
 
 
 def parse_query(question: str) -> dict:
-    """Task 2.2: {"companies": [names], "fiscal_year": int or None, "doc_type": one of DOC_TYPES}.
+    import re
+    import json
 
-    The rules for each field are under Task 2.2 in the handout. You may use make_llm() here.
-    """
-    ### YOUR CODE HERE
-    return {}
+    # Cache repeated questions
+    if not hasattr(parse_query, "_cache"):
+        parse_query._cache = {}
+
+    if question in parse_query._cache:
+        return parse_query._cache[question]
+
+    # 1. Extract fiscal year
+    year_match = re.search(
+        r"\b(?:FY\s*)?((?:19|20)\d{2})\b",
+        question,
+        re.IGNORECASE
+    )
+
+    fiscal_year = (
+        int(year_match.group(1))
+        if year_match else None
+    )
+
+    # 2. Identify document type
+    q = question.lower()
+
+    if any(word in q for word in [
+        "earnings call",
+        "conference call",
+        "earnings conference",
+        "management guidance",
+        "revenue guidance",
+        "share repurchase programme",
+        "share repurchase program"
+    ]):
+        doc_type = "earnings_call"
+
+    elif any(word in q for word in [
+        "target price",
+        "broker",
+        "rating",
+        "forecast",
+        "results review",
+        "research report",
+        "equity research",
+        "estimate"
+    ]):
+        doc_type = "research_report"
+
+    else:
+        doc_type = "annual_report"
+
+    # 3. Extract company names using the allowed LLM
+    prompt = f"""
+Extract the companies that are the subjects
+of the following financial question.
+
+Rules:
+- Include every company being asked about.
+- For comparisons, include both companies.
+- Preserve company names as written.
+- Include unknown or fictional companies.
+- Exclude brokers and equity research firms.
+- Exclude auditors and accounting firms.
+- Exclude people, cities and stock exchanges.
+- Remove possessive endings such as 's.
+- Return only a JSON array of company names.
+- Do not return explanations or markdown.
+
+Question:
+{question}
+"""
+
+    companies = []
+
+    try:
+        if not hasattr(parse_query, "_llm"):
+            parse_query._llm = make_llm()
+
+        response = parse_query._llm.invoke(
+            prompt
+        ).content
+
+        match = re.search(
+            r"\[.*?\]", response, re.DOTALL
+        )
+
+        if match:
+            parsed = json.loads(match.group(0))
+
+            if isinstance(parsed, list):
+                companies = [
+                    name.strip()
+                    for name in parsed
+                    if isinstance(name, str)
+                    and name.strip()
+                ]
+
+    except Exception:
+        companies = []
+
+    # 4. Return structured query
+    result = {
+        "companies": companies,
+        "fiscal_year": fiscal_year,
+        "doc_type": doc_type,
+    }
+
+    parse_query._cache[question] = result
+
+    return result
 
 
 def build_index(chunks: list[Document]) -> Any:
@@ -247,27 +351,92 @@ def build_index(chunks: list[Document]) -> Any:
     }
 
 
+
 def retrieve(index: Any, question: str) -> list[Document]:
+    import re
+
     chunks = index["chunks"]
     bm25 = index["bm25"]
 
     if not chunks or bm25 is None:
         return []
 
-    query_tokens = question.lower().split()
+    # 1. Parse the question
+    parsed = parse_query(question)
 
+    companies = parsed.get("companies", [])
+    year = parsed.get("fiscal_year")
+    doc_type = parsed.get("doc_type")
+
+    # 2. Normalize company names
+    def normalize_company(name):
+        name = name.lower().strip()
+
+        name = re.sub(
+            r",?\s+(inc\.?|corp\.?|ltd\.?|"
+            r"limited|corporation|plc|llc)\.?$",
+            "",
+            name
+        )
+
+        return re.sub(r"[^a-z0-9]", "", name)
+
+    target_companies = {
+        normalize_company(name)
+        for name in companies
+    }
+
+    # 3. Calculate BM25 scores
+    query_tokens = question.lower().split()
     scores = bm25.get_scores(query_tokens)
 
+    # 4. Filter by metadata
+    candidates = []
+
+    for i, chunk in enumerate(chunks):
+        meta = chunk.metadata
+
+        company = normalize_company(
+            meta.get("company", "")
+        )
+
+        chunk_type = meta.get("doc_type")
+        chunk_year = meta.get("fiscal_year")
+
+        # Company filtering
+        if target_companies:
+            if company not in target_companies:
+                continue
+
+        # Document type filtering
+        if doc_type and chunk_type != doc_type:
+            continue
+
+        # Fiscal year filtering
+        if year is not None:
+            if doc_type == "annual_report":
+                if chunk_year not in [year, year + 1]:
+                    continue
+
+        candidates.append(i)
+
+    # 5. Fallback
+    if not candidates:
+        candidates = list(range(len(chunks)))
+
+    # 6. Rank filtered chunks
     ranked_indices = sorted(
-        range(len(chunks)),
+        candidates,
         key=lambda i: scores[i],
         reverse=True
     )
 
+    # 7. Return original chunks
     return [
         chunks[i]
-        for i in ranked_indices[:5]
+        for i in ranked_indices[:MAX_RETRIEVED]
     ]
+
 
 
 # =============================================================================
