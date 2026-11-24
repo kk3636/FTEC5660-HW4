@@ -332,11 +332,43 @@ Question:
     return result
 
 
+
+def tokenize(text: str) -> list[str]:
+    import re
+
+    text = text.lower()
+
+    # Normalize possessive endings
+    text = re.sub(r"['’]s\b", "", text)
+
+    # Normalize fiscal year expressions
+    text = re.sub(
+        r"\bfy\s*(\d{4})\b",
+        r"fy \1",
+        text
+    )
+
+    # Remove commas inside numbers
+    text = re.sub(
+        r"(?<=\d),(?=\d)",
+        "",
+        text
+    )
+
+    # Extract words and numbers
+    tokens = re.findall(
+        r"[a-z]+|\d+(?:\.\d+)?",
+        text
+    )
+
+    return tokens
+
+
 def build_index(chunks: list[Document]) -> Any:
     from rank_bm25 import BM25Okapi
 
     tokenized_corpus = [
-        chunk.page_content.lower().split()
+        tokenize(chunk.page_content)
         for chunk in chunks
     ]
 
@@ -349,6 +381,7 @@ def build_index(chunks: list[Document]) -> Any:
         "chunks": chunks,
         "bm25": bm25,
     }
+
 
 
 
@@ -387,7 +420,7 @@ def retrieve(index: Any, question: str) -> list[Document]:
     }
 
     # 3. Calculate BM25 scores
-    query_tokens = question.lower().split()
+    query_tokens = tokenize(question)
     scores = bm25.get_scores(query_tokens)
 
     # 4. Filter by metadata
