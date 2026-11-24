@@ -256,7 +256,7 @@ def parse_query(question: str) -> dict:
     ]):
         doc_type = "earnings_call"
 
-    elif any(word in q for word in [
+    elif any(re.search(r"\b" + re.escape(word) + r"\b", q) for word in [
         "target price",
         "broker",
         "rating",
@@ -386,6 +386,7 @@ def build_index(chunks: list[Document]) -> Any:
 
 
 
+
 def retrieve(index: Any, question: str) -> list[Document]:
     import re
 
@@ -395,24 +396,20 @@ def retrieve(index: Any, question: str) -> list[Document]:
     if not chunks or bm25 is None:
         return []
 
-    # 1. Parse the question
     parsed = parse_query(question)
-
     companies = parsed.get("companies", [])
     year = parsed.get("fiscal_year")
     doc_type = parsed.get("doc_type")
 
-    # 2. Normalize company names
+    # 1. Normalize company names
     def normalize_company(name):
         name = name.lower().strip()
-
         name = re.sub(
             r",?\s+(inc\.?|corp\.?|ltd\.?|"
-            r"limited|corporation|plc|llc)\.?$",
+            r"limited|corporation|plc|llc|co\.?)\.?$",
             "",
             name
         )
-
         return re.sub(r"[^a-z0-9]", "", name)
 
     target_companies = {
@@ -420,11 +417,65 @@ def retrieve(index: Any, question: str) -> list[Document]:
         for name in companies
     }
 
-    # 3. Calculate BM25 scores
-    query_tokens = tokenize(question)
+    known_companies = {
+        normalize_company(
+            chunk.metadata.get("company", "")
+        )
+        for chunk in chunks
+    }
+
+    # 2. Reject unknown companies
+    matched_companies = (
+        target_companies & known_companies
+    )
+
+    if target_companies and not matched_companies:
+        return []
+
+    # Research queries may include a broker
+    if doc_type == "research_report":
+        target_companies = matched_companies
+
+    elif target_companies - known_companies:
+        return []
+
+    # 3. Remove company names from the search query
+    search_query = question.lower()
+
+    for name in sorted(companies, key=len, reverse=True):
+        search_query = re.sub(
+            re.escape(name.lower()),
+            " ",
+            search_query
+        )
+
+    # 4. Remove low-information words
+    stopwords = {
+        "what", "which", "who", "how", "much",
+        "many", "was", "were", "is", "did",
+        "does", "had", "has", "have", "the",
+        "a", "an", "of", "in", "at", "on",
+        "for", "to", "or", "and", "its",
+        "company", "companies", "higher",
+        "lower", "more", "less", "held",
+        "hold", "report", "reported",
+        "usd", "million", "millions",
+        "december", "end", "fy", "year",
+        "value", "31", "s"
+    }
+
+    query_tokens = [
+        token for token in tokenize(search_query)
+        if token not in stopwords
+        and not token.isdigit()
+    ]
+
+    if not query_tokens:
+        query_tokens = tokenize(question)
+
     scores = bm25.get_scores(query_tokens)
 
-    # 4. Filter by metadata
+    # 5. Filter candidates by metadata
     candidates = []
 
     for i, chunk in enumerate(chunks):
@@ -444,72 +495,103 @@ def retrieve(index: Any, question: str) -> list[Document]:
         if doc_type and chunk_type != doc_type:
             continue
 
-        if year is not None:
+        if year is not None and chunk_year is not None:
             if doc_type == "annual_report":
                 if chunk_year not in [year, year + 1]:
                     continue
 
+            elif doc_type == "earnings_call":
+                if year not in [
+                    chunk_year, chunk_year + 1
+                ]:
+                    continue
+
+            elif doc_type == "research_report":
+                if year not in [
+                    chunk_year - 1,
+                    chunk_year,
+                    chunk_year + 1,
+                    chunk_year + 2
+                ]:
+                    continue
+
         candidates.append(i)
 
-    # 5. Fallback
+    # 6. Reject unsupported document/year combinations
     if not candidates:
-        candidates = list(range(len(chunks)))
+        return []
 
-    # 6. Rank candidates
-    ranked_indices = sorted(
-        candidates,
-        key=lambda i: scores[i],
-        reverse=True
-    )
+    # 7. Financial metric-aware reranking
+    metric_tokens = set(query_tokens)
+    final_scores = {}
 
-    # 7. Single-company retrieval
-    if len(target_companies) <= 1:
-        return [
-            chunks[i]
-            for i in ranked_indices[:MAX_RETRIEVED]
-        ]
+    for i in candidates:
+        chunk = chunks[i]
+        text = chunk.page_content
+        best_line_score = 0.0
 
-    # 8. Group candidates by company
-    company_groups = {}
+        for line in text.splitlines():
 
-    for i in ranked_indices:
-        company = normalize_company(
-            chunks[i].metadata.get("company", "")
+            # Focus on the row label for table rows
+            label = line.split("|")[0]
+            label_tokens = set(tokenize(label))
+
+            matched = metric_tokens & label_tokens
+
+            coverage = (
+                len(matched) /
+                max(1, len(metric_tokens))
+            )
+
+            line_score = 4.0 * coverage
+
+            # Prefer lines containing financial values
+            if matched and re.search(r"\d", line):
+                line_score += 1.5 * coverage
+
+            # Prefer explicitly labelled fiscal years
+            if year is not None:
+                if str(year) in line:
+                    line_score += 1.0 * coverage
+
+            best_line_score = max(
+                best_line_score,
+                line_score
+            )
+
+        final_scores[i] = (
+            float(scores[i]) + best_line_score
         )
 
-        if company in target_companies:
-            company_groups.setdefault(
-                company, []
-            ).append(i)
-
-    # 9. Rank company groups
-    groups = sorted(
-        company_groups.values(),
-        key=lambda group: scores[group[0]],
+    # 8. Rank candidates
+    ranked_indices = sorted(
+        candidates,
+        key=lambda i: final_scores[i],
         reverse=True
     )
 
-    # 10. Round-robin retrieval
+    # 9. Ensure company coverage
     selected = []
-    position = 0
 
-    while len(selected) < MAX_RETRIEVED:
-        added = False
+    if len(target_companies) > 1:
+        covered = set()
 
-        for group in groups:
-            if position < len(group):
-                selected.append(group[position])
-                added = True
+        for i in ranked_indices:
+            company = normalize_company(
+                chunks[i].metadata.get("company", "")
+            )
 
-                if len(selected) >= MAX_RETRIEVED:
-                    break
+            if company not in covered:
+                selected.append(i)
+                covered.add(company)
 
-        if not added:
-            break
+            if len(selected) >= MAX_RETRIEVED:
+                break
 
-        position += 1
+        if not target_companies.issubset(covered):
+            return []
 
-    # 11. Fill remaining slots if necessary
+    # 10. Fill remaining slots by relevance
     for i in ranked_indices:
         if len(selected) >= MAX_RETRIEVED:
             break
@@ -517,8 +599,13 @@ def retrieve(index: Any, question: str) -> list[Document]:
         if i not in selected:
             selected.append(i)
 
-    # 12. Return original chunks
+    selected.sort(
+        key=lambda i: final_scores[i],
+        reverse=True
+    )
+
     return [chunks[i] for i in selected]
+
 
 
 
