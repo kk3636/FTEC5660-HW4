@@ -18,9 +18,22 @@ def configure(h, stage):
     original_chunk = h.chunk_document
     original_retrieve = h.retrieve
     if stage < 2:
+        # Extract the identical metadata without running the table converter.
+        # The prefix ends before the original document-content transformation.
+        metadata_source = inspect.getsource(original_chunk)
+        metadata_source = metadata_source.split('    # 5. Convert tables into readable text', 1)[0]
+        metadata_source = metadata_source.replace('def chunk_document(', 'def extract_metadata(', 1)
+        metadata_source += '    return metadata\n'
+        namespace = dict(h.__dict__)
+        exec(compile(metadata_source, '<ablation metadata>', 'exec'), namespace)
+        extract_metadata = namespace['extract_metadata']
+        splitter = RecursiveCharacterTextSplitter()
+        # The official runner otherwise discards chunks >1500 characters.
+        # Relax the cap only for these two experimental worker processes.
+        # Their Task 1.2 scores are not official submission scores.
+        h.MAX_CHUNK_CHARS = max(h.MAX_CHUNK_CHARS, splitter._chunk_size)
         def chunk(file_name, html):
-            # Reuse only metadata extracted from the document, never gold labels.
-            meta = original_chunk(file_name, html)[0].metadata
+            meta = extract_metadata(file_name, html)
             soup = BeautifulSoup(html, 'html.parser')
             if stage == 1:
                 for table in soup.find_all('table'):
@@ -28,7 +41,6 @@ def configure(h, stage):
                     replacement.string = h.table_to_text(str(table))
                     table.replace_with(replacement)
             text = soup.get_text()
-            splitter = RecursiveCharacterTextSplitter(chunk_size=h.MAX_CHUNK_CHARS, chunk_overlap=200)
             return [h.Document(page_content=t, metadata=meta.copy()) for t in splitter.split_text(text)]
         h.chunk_document = chunk
     if stage < 4:

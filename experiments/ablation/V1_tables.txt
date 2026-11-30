@@ -2,20 +2,20 @@
 
 Task 1.1 table_to_text: 100.0% of the table cells kept with their labels
 Task 1.2 chunk_document: 100.0% of the documents pass
-314 chunks to index
-Index built in 0.7s | {'llm_calls': 0, 'llm_input_tokens': 0, 'llm_output_tokens': 0, 'cost_usd': 0.0}
+160 chunks to index
+Index built in 0.5s | {'llm_calls': 0, 'llm_input_tokens': 0, 'llm_output_tokens': 0, 'cost_usd': 0.0}
 Wrote /Users/huyakun/Desktop/FTEC5660-HW4/experiments/ablation/V1_tables.csv
 Task 2.1 valid, non-empty retrieval on answerable questions: 100.0%
 Task 2.2 parse_query fields right: 0.6%
-Task 2.3 retrieval recall@5 on answerable questions: 26.1%
+Task 2.3 retrieval recall@5 on answerable questions: 39.1%
 Task 3   answerable questions with chunks: 100.0% | unanswerable questions with []: 0.0%
-Task 4   answer accuracy: 41.7%
+Task 4   answer accuracy: 50.0%
 
 By category       accuracy   recall
-  comparison         0.0%     0.0%
-  fact              66.7%    75.0%
-  table             13.6%    13.6%
-  unanswerable     100.0%        -
+  comparison         8.3%     8.3%
+  fact              83.3%    83.3%
+  table             31.8%    31.8%
+  unanswerable      85.7%        -
 
 Estimated points (the grade uses the private set):
   Task 1.1   8.00 / 8
@@ -24,9 +24,9 @@ Estimated points (the grade uses the private set):
   Task 2.2   0.06 / 10
   Task 2.3   0.00 / 15
   Task 3     0.00 / 10
-  Task 4     8.33 / 20
-  Total     28.39 / 75
+  Task 4    10.00 / 20
+  Total     30.06 / 75
 
 Your usage: {'llm_calls': 0, 'llm_input_tokens': 0, 'llm_output_tokens': 0, 'cost_usd': 0.0}
-Generator usage: {'llm_calls': 60, 'llm_input_tokens': 109771, 'llm_output_tokens': 180, 'cost_usd': 0.0166}
-Time: 13.0s (index 0.7s, retrieval 0.0s)
+Generator usage: {'llm_calls': 60, 'llm_input_tokens': 275503, 'llm_output_tokens': 180, 'cost_usd': 0.0414}
+Time: 12.9s (index 0.5s, retrieval 0.0s)

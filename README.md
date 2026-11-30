@@ -158,106 +158,84 @@ The fixed generator remains unchanged throughout the implementation.
 
 ### 5.1 Experimental Setup
 
-All experiments use the same public dataset containing 40 financial documents and 60 questions, including 46 answerable questions and 14 unanswerable questions.
+All variants use the same 40 public documents and 60 questions (46 answerable, 14 unanswerable), the same fixed generator, and the same question-level evaluation criteria. Each variant cumulatively changes one pipeline component.
 
-A cumulative ablation approach is adopted. Starting from a naive RAG baseline, each successive variant introduces one additional pipeline component or replaces one existing component.
+B0 extracts raw text with BeautifulSoup `get_text()`, attaches the required metadata extracted from the document itself, splits text with `RecursiveCharacterTextSplitter()` using its defaults, and retrieves global BM25 Top-5 with lowercase whitespace tokens. It uses neither query parsing nor retrieval abstention. V1 changes only the table representation; V2 switches to the submitted document processing and chunking component.
 
-The original fixed generator and official evaluation procedure are used across all variants.
+The provided runner normally excludes chunks longer than 1,500 characters. To implement the required default-splitter baseline without discarding its longer chunks, the ablation worker relaxes the length cap only for B0 and V1. This does not modify `hw4.py`, the generator, or the final implementation. Task 1.2 scores from these two experimental configurations are not official submission scores. The independent Task 1.1 test calls the submitted table converter, but B0 does not use that converter for retrieval content or metadata. Before V8, an empty metadata candidate set falls back to global retrieval.
 
-The baseline uses raw HTML text, recursive character splitting with a 1,500-character limit and 200-character overlap, lowercase whitespace tokenization, and global BM25 Top-5 retrieval. It does not use query parsing or abstention.
-
-The original document processing function is reused to obtain metadata in the baseline, but its structured textual output is not used for retrieval.
-
-Before V8, empty metadata candidate sets fall back to global retrieval rather than triggering abstention.
+B0 and V1 were rerun after correcting their splitter settings; V2–V8 retain their recorded results because their configurations were unchanged. These are single-run observations, and LLM variability may affect comparisons.
 
 ### 5.2 Experimental Results
 
 | Version | Component introduced | Recall@5 (%) | Accuracy (%) | Retained (%) | Rejected (%) | Time (s) | Cost (USD) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| B0 | Naive RAG | 28.26 | 46.67 | 100 | 0 | 12.7 | 0.0167 |
-| V1 | Structured table extraction | 26.09 | 41.67 | 100 | 0 | 13.0 | 0.0166 |
-| V2 | Improved chunking | 28.26 | 45.00 | 100 | 0 | 11.3 | 0.0179 |
-| V3 | Metadata-aware retrieval | 65.22 | 75.00 | 100 | 0 | 83.9 | 0.0181 |
-| V4 | Regex tokenization | 63.04 | 70.00 | 100 | 0 | 82.9 | 0.0184 |
-| V5 | Query cleaning | 100.00 | 98.33 | 100 | 0 | 82.6 | 0.0219 |
-| V6 | Company coverage | 100.00 | 98.33 | 100 | 0 | 87.0 | 0.0219 |
-| V7 | Metric-aware reranking | 100.00 | 98.33 | 100 | 0 | 81.3 | 0.0220 |
-| V8 | Metadata-based abstention | 100.00 | 100.00 | 100 | 71.43 | 85.1 | 0.0182 |
+| B0 | Naive RAG | 28.26 | 60.00 | 100.00 | 0.00 | 12.6 | 0.0342 |
+| V1 | Structured table extraction | 39.13 | 50.00 | 100.00 | 0.00 | 12.9 | 0.0414 |
+| V2 | Improved chunking | 28.26 | 45.00 | 100.00 | 0.00 | 11.3 | 0.0179 |
+| V3 | Metadata-aware retrieval | 65.22 | 75.00 | 100.00 | 0.00 | 83.9 | 0.0181 |
+| V4 | Regex tokenization | 63.04 | 70.00 | 100.00 | 0.00 | 82.9 | 0.0184 |
+| V5 | Query cleaning | 100.00 | 98.33 | 100.00 | 0.00 | 82.6 | 0.0219 |
+| V6 | Company coverage | 100.00 | 98.33 | 100.00 | 0.00 | 87.0 | 0.0219 |
+| V7 | Metric-aware reranking | 100.00 | 98.33 | 100.00 | 0.00 | 81.3 | 0.0220 |
+| V8 | Metadata-based abstention | 100.00 | 100.00 | 100.00 | 71.43 | 85.1 | 0.0182 |
 
-The retained rate measures the proportion of answerable questions receiving non-empty retrieval results. The rejected rate measures the proportion of unanswerable questions receiving empty retrieval results.
-
-Detailed question-level results and evaluation logs are available in `experiments/ablation/`. The aggregated results are stored in `experiments/ablation/summary.csv`.
+Retained means answerable questions receiving non-empty retrieval; rejected means unanswerable questions receiving empty retrieval. Costs combine the query-processing and generator cost estimates. All values are from `experiments/ablation/summary.csv`; question-level CSVs and logs are in the same directory.
 
 ### 5.3 Analysis of Individual Components
 
-**V1: Structured table extraction.** Structured table extraction reduces recall by 2.17 percentage points and accuracy by 5.00 percentage points relative to B0. A possible explanation is that the new textual representation changes lexical frequencies and chunk boundaries without improving the naive retrieval strategy. Nevertheless, structured extraction preserves financial relationships required by the final system.
+**V1: Structured table extraction.** Recall changes by +10.87 percentage points and accuracy by -10.00 percentage points compared with B0. Structured rows preserve labels and values, but changing the textual representation can also change chunk boundaries and term frequencies. This may help or hurt naive lexical retrieval.
 
-**V2: Improved chunking.** The revised chunking strategy recovers 2.17 percentage points in recall and 3.33 percentage points in accuracy. Preserving newline boundaries and using smaller chunks may improve evidence organization.
+**V2: Improved chunking.** Recall changes by -10.87 percentage points and accuracy by -5.00 percentage points compared with V1. The submitted chunking component removes irrelevant HTML, preserves newline boundaries, and uses a shorter overlapping window. These changes can improve evidence organization, although shorter chunks can also separate related information.
 
-**V3: Metadata-aware retrieval.** Metadata filtering produces a substantial improvement, increasing recall from 28.26% to 65.22% and accuracy from 45.00% to 75.00%. This suggests that identifying the correct company, year, and document type is important for financial retrieval.
+**V3: Metadata-aware retrieval.** Recall changes by +36.96 percentage points and accuracy by +30.00 percentage points compared with V2. Query parsing and metadata filtering constrain the company, fiscal year and document type, reducing competition from similar financial documents.
 
-**V4: Regex tokenization.** Regex tokenization decreases recall to 63.04% and accuracy to 70.00%. More sophisticated tokenization does not necessarily improve lexical ranking in isolation. Its usefulness may depend on interactions with query cleaning and other components.
+**V4: Regex tokenization.** Recall changes by -2.18 percentage points and accuracy by -5.00 percentage points compared with V3. Regex normalization handles fiscal years, numbers and punctuation; it changes lexical matching and may interact with later query cleaning.
 
-**V5: Query cleaning.** Query cleaning provides the largest incremental recall improvement, increasing Recall@5 by 36.96 percentage points and accuracy by 28.33 percentage points. Removing low-information terms allows BM25 to focus on relevant financial metrics.
+**V5: Query cleaning.** Recall changes by +36.96 percentage points and accuracy by +28.33 percentage points compared with V4. Removing company names and low-information tokens lets BM25 focus on the requested financial metric after metadata constraints are identified.
 
-**V6: Company coverage.** No additional aggregate improvement is observed because V5 already achieves complete recall on answerable public questions. The component is retained to encourage balanced evidence retrieval for comparison questions.
+**V6: Company coverage.** Recall changes by +0.00 percentage points and accuracy by +0.00 percentage points compared with V5. Selecting evidence for each requested company is intended to improve comparisons. With recall already at its ceiling, no additional public-set gain is demonstrated.
 
-**V7: Metric-aware reranking.** The aggregate metrics remain unchanged. Although this component is designed to prioritize relevant financial rows, the experiment does not demonstrate an additional measurable benefit on the public dataset.
+**V7: Metric-aware reranking.** Recall changes by +0.00 percentage points and accuracy by +0.00 percentage points compared with V6. Metric-aware reranking favors row-label matches and financial values. Unchanged aggregate metrics do not establish an independent public-set benefit.
 
-**V8: Metadata-based abstention.** The final variant rejects 10 out of 14 unanswerable questions while retaining all 46 answerable questions. Accuracy increases from 98.33% to 100%. The estimated API cost also decreases because fewer questions require generator calls.
+**V8: Metadata-based abstention.** Recall changes by +0.00 percentage points and accuracy by +1.67 percentage points compared with V7. The final abstention mechanism rejects unsupported entities or metadata combinations and checks required company coverage; fewer non-empty contexts can reduce generator usage.
 
 ### 5.4 Overall Findings
 
-Compared with the naive baseline, the final system improves Recall@5 by 71.74 percentage points and answer accuracy by 53.33 percentage points.
-
-Metadata-aware retrieval and query cleaning provide the largest observed improvements. The results also demonstrate that adding more sophisticated components does not always improve performance independently.
-
-The final system requires 85.1 seconds and approximately USD 0.0182 for the recorded public evaluation. The additional runtime is largely associated with LLM-based query parsing.
+Relative to corrected B0, V8 changes Recall@5 by +71.74 percentage points and answer accuracy by +40.00 percentage points. In the recorded run, the final system achieves 100.00% recall and 100.00% accuracy, with 100.00% answerable retention and 71.43% unanswerable rejection. The final run takes 85.1 seconds and costs approximately USD 0.0182. These public results do not guarantee private-set performance.
 
 ## 6. Error Analysis
 
-### 6.1 Missing Evidence in Comparison Questions
+### 6.1 Question-level failures
 
-Question q003 asks which company had more employees at 31 December 2024: Northgate Payments or Northgate Robotics.
+The examples below are selected from actual incorrect answers in the recorded CSVs. A false retrieval hit means the required evidence was not fully retrieved; it does not establish the precise reason for the ranking failure.
 
-The naive baseline returns `NOT_FOUND`, whereas the expected answer is Northgate Robotics. The retrieval hit is false.
+| Variant / ID | Category | Question | Returned answer | Expected answer | Retrieval hit |
+|---|---|---|---|---|---|
+| B0 / q003 | comparison | Which company had more employees at 31 December 2024: Northgate Payments or Northgate Robotics? | NOT_FOUND | Northgate Robotics | False |
+| B0 / q016 | table | What was Corvane Pharma's gross profit in FY2024, in USD millions? | NOT_FOUND | 1805.4 | False |
+| V1 / q003 | comparison | Which company had more employees at 31 December 2024: Northgate Payments or Northgate Robotics? | NOT_FOUND | Northgate Robotics | False |
+| V1 / q012 | table | How much long-term borrowing did Northgate Robotics report at 31 December 2024, in USD millions? | NOT_FOUND | 838.4 | False |
+| V4 / q004 | comparison | Which company had the higher net income in FY2024: Kestrel Semiconductor or Halcyon Freight? | NOT_FOUND | Kestrel Semiconductor | False |
+| V4 / q016 | table | What was Corvane Pharma's gross profit in FY2024, in USD millions? | NOT_FOUND | 1805.4 | False |
+| V7 / q001 | unanswerable | How much cash and cash equivalents did Northgate Robotic Systems hold at 31 December 2025, in USD millions? | 241.6 | NOT_FOUND | N/A |
 
-This failure illustrates the importance of retrieving complete evidence for multiple companies. The final system answers the question correctly.
+For comparison questions, evidence from both companies is required; a chunk from only one company is insufficient. Financial table questions require the correct row and year, not merely a related document. These requirements explain why retrieval failures can produce `NOT_FOUND` even for answerable questions.
 
-### 6.2 Missing Financial Table Evidence
+The recorded V7 error on q001 gives a numerical answer (241.6) to an unsupported company question, where the expected answer is `NOT_FOUND`. V8 answers this question correctly, illustrating the value of abstention rather than relying exclusively on lexical similarity.
 
-Question q012 asks for the long-term borrowing of Northgate Robotics at 31 December 2024.
+### 6.2 Remaining abstention limitations
 
-The expected answer is 838.4 million USD, but B0 returns `NOT_FOUND` and fails the retrieval check.
+The final version still retrieves chunks for the following unanswerable questions:
 
-Another example is q016, which asks for Corvane Pharma's gross profit in FY2024. V4 returns `NOT_FOUND` instead of the expected 1,805.4 million USD.
+| ID | Question | Retrieved source(s) | Generator answer |
+|---|---|---|---|
+| q019 | What were Brightwater Energy's lobbying expenses in FY2025, in USD millions? | doc_032.html | NOT_FOUND |
+| q025 | How much did Corvane Pharma spend on carbon offset purchases in FY2025, in USD millions? | doc_031.html | NOT_FOUND |
+| q033 | How much revenue did Northgate Robotics earn from its largest single customer in FY2025, in USD millions? | doc_038.html | NOT_FOUND |
+| q039 | What was Halcyon Freight's customer churn rate in FY2025, in percent? | doc_016.html | NOT_FOUND |
 
-These cases demonstrate the difficulty of locating specific financial metrics using lexical retrieval alone. Both questions are answered correctly by the final implementation.
-
-### 6.3 Unsupported Company and Incorrect Answer Generation
-
-Question q001 asks for the cash and cash equivalents of Northgate Robotic Systems at 31 December 2025.
-
-The expected answer is `NOT_FOUND`. However, V7 incorrectly generates the numerical answer 241.6.
-
-The final abstention mechanism corrects this failure. This example highlights the risk of retrieving superficially similar financial documents when the requested entity is unsupported.
-
-### 6.4 Remaining Abstention Limitations
-
-Although V8 achieves 100% answer accuracy, four unanswerable questions still receive non-empty retrieval results:
-
-| Question | Requested information | Retrieved source |
-|---|---|---|
-| q019 | Brightwater Energy's lobbying expenses | doc_032.html |
-| q025 | Corvane Pharma's carbon offset purchases | doc_031.html |
-| q033 | Northgate Robotics' largest-customer revenue | doc_038.html |
-| q039 | Halcyon Freight's customer churn rate | doc_016.html |
-
-These questions concern supported companies but request information that is not available in the retrieved evidence.
-
-Metadata filtering alone cannot reliably distinguish between a supported document and a supported financial metric. The fixed generator correctly returns `NOT_FOUND` in all four cases, but retrieval-level abstention remains incomplete.
-
-A possible future improvement is to incorporate more reliable metric-level evidence verification before returning retrieved chunks.
+Metadata filtering cannot reliably distinguish a supported company/document from a supported metric. More reliable metric-level evidence verification could improve retrieval abstention without rejecting answerable questions. This remains a limitation even when the generator itself correctly refuses to answer.
 
 ## 7. Limitations
 
@@ -267,7 +245,7 @@ Second, LLM-based query parsing introduces additional latency and potential vari
 
 Third, the cumulative ablation study measures components in a particular order. It does not independently establish the contribution of every component under all possible configurations.
 
-Fourth, the baseline uses a configured recursive splitter rather than its default parameters. It also reuses the original document processing function for metadata extraction. These implementation choices should be considered when interpreting the baseline comparison.
+Fourth, B0 and V1 use the default recursive splitter and an experimental length cap adjustment so the runner retains their longer chunks. The final submission still enforces the original 1,500-character limit.
 
 Finally, the abstention mechanism is primarily metadata-based. It does not yet reliably detect missing financial metrics within otherwise relevant documents.
 
@@ -283,4 +261,4 @@ All reported experimental results are based on actual public evaluation runs. Th
 
 ## 9. Personal Reflection
 
-The personal reflection for Task 6 will be provided separately in `REFLECTION.md`.
+See [Task 6 Personal Reflection (English and Chinese)](REFLECTION.md).
